@@ -3,7 +3,7 @@ name = "xmip-core-transport-redis-streams"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-redis-streams"
+repository = "https://github.com/xmip-io/xmip-core-transport-redis-streams"
 description = "Redis Streams transport: one entry is one Stream, the key and id beside it; a Location appends with XADD or reads on from its cursor, or accepts clients directly. RESP2. A xmip-core-transport technology."
 publish.workspace = true
 
