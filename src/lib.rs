@@ -11,9 +11,9 @@
 //! it when accepted or refused for good — only from the entry before it,
 //! so the cursor advances contiguously — and leaves it when the cycle
 //! failed, so the failed entry and those after it are read again. A Send
-//! Location appends. Either may instead accept a producer or consumer
-//! directly through [`Session`], one client's worth of server over streams
-//! kept in memory.
+//! Location appends. [`Session`] is one client's worth of server over
+//! streams kept in memory, the far end a test stands up (ADR-0051); no
+//! Location accepts clients through it.
 //!
 //! An entry is fields; this transport carries the Stream as one field,
 //! `body` unless configured otherwise, and reads that field back. Consumer
