@@ -62,6 +62,7 @@ use transport::{Arrived, Configured, Directions, Pool, Taken, Transport};
 use xcore::settings::{Read, Settings};
 
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct RedisStreamsTransport {
     server: String,
     stream: String,
@@ -200,7 +201,7 @@ impl Transport for RedisStreamsTransport {
         let mut arrived = Vec::with_capacity(entries.len());
         let mut before = after;
         for entry in entries {
-            let body = entry.field(&self.field).unwrap_or(&[]).to_vec();
+            let body = entry.field(&self.field).unwrap_or_default().to_vec();
             let origin = format!("redis://{}/{}/{}", self.server, self.stream, entry.id);
             let acknowledgement = self.cursor.advancing(before, entry.id.clone());
             arrived.push(Arrived::whole(origin, body, acknowledgement).detected());

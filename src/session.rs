@@ -7,18 +7,19 @@
 //! back. Consumer groups, blocking reads and persistence are a server's.
 
 use std::collections::BTreeMap;
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 use transport::Taken;
-use transport::error::{Result, classify};
+use transport::error::Result;
 use transport::socket;
 
-use crate::resp::{Value, encode, read};
+use crate::resp::{Value, read, write};
 
 type Fields = Vec<(Vec<u8>, Vec<u8>)>;
 
+#[derive(Debug)]
 pub struct Session {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
@@ -57,7 +58,7 @@ impl Session {
             };
             let arguments: Vec<Vec<u8>> = command
                 .as_array()
-                .unwrap_or(&[])
+                .unwrap_or_default()
                 .iter()
                 .filter_map(|a| a.as_bytes().map(<[u8]>::to_vec))
                 .collect();
@@ -93,7 +94,7 @@ impl Session {
                     return Ok(Some(Taken::new(origin, body)));
                 }
                 "XLEN" => {
-                    let length = self.streams.get(&text(1)).map_or(0, Vec::len);
+                    let length = self.streams.get(&text(1)).map_or_default(Vec::len);
                     self.reply(&Value::Integer(i64::try_from(length).unwrap_or(0)))?;
                 }
                 "XRANGE" if arguments.len() >= 4 => {
@@ -117,7 +118,7 @@ impl Session {
     /// Entries of `key` from `start` to `end`: `-`, `+`, an id, or `(id` for
     /// exclusive.
     fn range(&self, key: &str, start: &str, end: &str, count: usize) -> Value {
-        let entries = self.streams.get(key).map_or(&[][..], Vec::as_slice);
+        let entries = self.streams.get(key).map_or_default(Vec::as_slice);
         let (exclusive, start) = match start.strip_prefix('(') {
             Some(rest) => (true, rest),
             None => (false, start),
@@ -185,12 +186,7 @@ impl Session {
     }
 
     fn reply(&mut self, value: &Value) -> Result<()> {
-        self.writer
-            .write_all(&encode(value))
-            .map_err(|e| classify("writing a reply", &e))?;
-        self.writer
-            .flush()
-            .map_err(|e| classify("flushing a reply", &e))
+        write(&mut self.writer, value, "a reply")
     }
 }
 

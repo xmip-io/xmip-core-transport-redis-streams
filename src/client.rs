@@ -1,15 +1,15 @@
 //! The client's side of one connection: XADD, XRANGE and XREAD, which is
 //! everything a Location needs to append and to read on from a cursor.
 
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::net::TcpStream;
 use std::time::Duration;
 
-use transport::error::{Result, TransportError, classify, protocol_error};
+use transport::error::{Result, TransportError, protocol_error};
 use transport::pool::{Pooled, alive};
 use transport::socket;
 
-use crate::resp::{Value, encode, read};
+use crate::resp::{Value, read, write};
 
 /// One entry as the server returns it: its id and its field-value pairs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +31,7 @@ impl Entry {
 
 /// One connection to a server, kept between commands while the server
 /// keeps it open.
+#[derive(Debug)]
 pub struct Client {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
@@ -56,12 +57,7 @@ impl Client {
     /// # Errors
     /// Where the connection broke, or the server answered `-ERR`.
     pub fn call(&mut self, arguments: &[&[u8]]) -> Result<Value> {
-        self.writer
-            .write_all(&encode(&Value::command(arguments)))
-            .map_err(|e| classify("writing a command", &e))?;
-        self.writer
-            .flush()
-            .map_err(|e| classify("flushing a command", &e))?;
+        write(&mut self.writer, &Value::command(arguments), "a command")?;
         match read(&mut self.reader)? {
             Some(Value::Error(text)) => Err(TransportError::permanent(format!(
                 "the server answered {text}"

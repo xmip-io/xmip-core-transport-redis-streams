@@ -1,7 +1,7 @@
 //! RESP2, the Redis serialization protocol: five types, each a type byte, a
 //! line, and for bulk strings and arrays what the line said follows.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 
 use net::ceiling;
 use transport::error::{Result, classify, protocol_error};
@@ -72,11 +72,25 @@ impl Value {
 #[must_use]
 pub fn encode(value: &Value) -> Vec<u8> {
     let mut out = Vec::new();
-    write(&mut out, value);
+    encode_into(&mut out, value);
     out
 }
 
-fn write(out: &mut Vec<u8>, value: &Value) {
+/// Write `value` to `writer` and flush it: the one way a client sends a
+/// command and a session its reply, `what` saying which.
+///
+/// # Errors
+/// Where the peer went away.
+pub fn write(writer: &mut impl Write, value: &Value, what: &str) -> Result<()> {
+    writer
+        .write_all(&encode(value))
+        .map_err(|e| classify(&format!("writing {what}"), &e))?;
+    writer
+        .flush()
+        .map_err(|e| classify(&format!("flushing {what}"), &e))
+}
+
+fn encode_into(out: &mut Vec<u8>, value: &Value) {
     match value {
         Value::Simple(text) => out.extend_from_slice(format!("+{text}\r\n").as_bytes()),
         Value::Error(text) => out.extend_from_slice(format!("-{text}\r\n").as_bytes()),
@@ -91,7 +105,7 @@ fn write(out: &mut Vec<u8>, value: &Value) {
         Value::Array(Some(elements)) => {
             out.extend_from_slice(format!("*{}\r\n", elements.len()).as_bytes());
             for element in elements {
-                write(out, element);
+                encode_into(out, element);
             }
         }
     }
@@ -129,12 +143,11 @@ fn nested(reader: &mut impl BufRead, depth: usize) -> Result<Option<Value>> {
         b'$' => match number(&text)? {
             -1 => Value::Bulk(None),
             length if length >= 0 => {
+                // A length past usize is past every ceiling: refused below.
                 let length = usize::try_from(length).unwrap_or(usize::MAX);
                 ceiling::within(length, net::MAX_BODY, "Xmip reads in one bulk string")?;
-                let mut bytes = vec![0u8; length + 2];
-                reader
-                    .read_exact(&mut bytes)
-                    .map_err(|e| classify("reading a bulk string", &e))?;
+                // Held as it arrives, never to the length claimed before it.
+                let mut bytes = net::read::exact(reader, length + 2, "a bulk string")?;
                 if !bytes.ends_with(b"\r\n") {
                     return Err(protocol_error("a bulk string not followed by CRLF"));
                 }
