@@ -303,16 +303,13 @@ mod tests {
 
     #[test]
     fn redis_streams_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::Given;
-        assert_eq!(
-            RedisStreamsTransport::SETTINGS.problems(),
-            Vec::<String>::new()
-        );
+        use xcore::settings::given;
+        RedisStreamsTransport::SETTINGS.assert_sound();
         let given = [
-            ("stream".to_string(), Given::Text("orders".to_string())),
-            ("field".to_string(), Given::Text("payload".to_string())),
-            ("after".to_string(), Given::Text("5-0".to_string())),
-            ("timeout".to_string(), Given::Text("2s".to_string())),
+            given("stream", "orders"),
+            given("field", "payload"),
+            given("after", "5-0"),
+            given("timeout", "2s"),
         ];
         let built = RedisStreamsTransport::open("server:6379", Applies::Receive, &given)
             .expect("configured");
@@ -328,15 +325,12 @@ mod tests {
 
     #[test]
     fn a_send_location_appends_to_its_stream_and_a_target_naming_another_wins() {
-        use xcore::settings::Given;
+        use xcore::settings::given;
         let far_end = RedisStreamsTransport::new("127.0.0.1:0", "orders").timing_out_after(secs(2));
         let (listener, address) = far_end.bind().expect("binding");
         let location = format!("redis://{address}");
         let near = std::thread::spawn(move || {
-            let given = [
-                ("stream".to_string(), Given::Text("orders".to_string())),
-                ("timeout".to_string(), Given::Text("2s".to_string())),
-            ];
+            let given = [given("stream", "orders"), given("timeout", "2s")];
             let near = RedisStreamsTransport::open(&location, Applies::Send, &given)?;
             near.send(RedisStreamsTransport::own_target(&location), b"own")?;
             near.send("invoices", b"other")
