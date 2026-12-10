@@ -10,6 +10,7 @@
 //!   beyond their wakes, round by round beside a plain wake, the fastest of
 //!   five (`xcore::latency::Rounds`).
 
+use std::assert_matches;
 use std::time::Duration;
 
 use transport::Configured;
@@ -41,7 +42,7 @@ fn a_thousand_reads_take_a_millisecond_each_at_most() {
     // Served, every read answered, until the near end lets its
     // connection go.
     let mut session = far_end.accept_one(&listener).expect("accepting");
-    assert!(session.next_add().expect("served").is_none());
+    assert_matches!(session.next_add(), Ok(None), "served");
     let rounds = receiver.join().expect("thread").expect("read");
     rounds.hold("a read");
 }

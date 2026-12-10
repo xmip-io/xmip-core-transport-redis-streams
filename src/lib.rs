@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that arrive as Redis Stream entries. One entry is one Stream, the
 //! stream key and the entry id kept beside it.
@@ -294,6 +298,8 @@ impl Loopback for RedisStreamsTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use transport::payload::edge_payloads;
     use xcore::settings::Applies;
@@ -375,9 +381,9 @@ mod tests {
     #[test]
     fn the_loopback_returns_the_edge_payloads_whole() {
         let transport = RedisStreamsTransport::loopback();
-        assert!(transport.ceiling().is_none());
+        assert_matches!(transport.ceiling(), None);
         for (name, bytes) in edge_payloads() {
-            assert!(transport.refuses(&bytes).is_none(), "{name}");
+            assert_matches!(transport.refuses(&bytes), None, "{name}");
             let arrived = transport
                 .round(&bytes)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -418,7 +424,7 @@ mod tests {
         assert_eq!(two.bytes, b"second\r\n\0");
         assert!(two.origin_uri.ends_with("/orders/2-0"));
         let three = session.next_add().expect("third").expect("an entry");
-        assert!(session.next_add().expect("serving the reads").is_none());
+        assert_matches!(session.next_add(), Ok(None), "serving the reads");
         let (read, rest, opened) = near.join().expect("thread").expect("round trip");
         let (first, cursors, again) = read;
         assert_eq!(first.bytes, one.bytes);
@@ -457,7 +463,7 @@ mod tests {
         drop(session);
         go.send(()).expect("went");
         let mut again = far_end.accept_one(&listener).expect("a new connection");
-        assert!(again.next_add().expect("served").is_none());
+        assert_matches!(again.next_add(), Ok(None), "served");
         let (arrived, opened) = receiver.join().expect("thread").expect("read");
         assert!(arrived.is_empty());
         assert_eq!(opened, 2);

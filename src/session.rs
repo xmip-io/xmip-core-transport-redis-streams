@@ -6,6 +6,7 @@
 //! appended is handed up as a Stream; what was appended before is served
 //! back. Consumer groups, blocking reads and persistence are a server's.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -56,11 +57,11 @@ impl Session {
             let Some(command) = read(&mut self.reader)? else {
                 return Ok(None);
             };
-            let arguments: Vec<Vec<u8>> = command
+            let arguments: Vec<&[u8]> = command
                 .as_array()
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|a| a.as_bytes().map(<[u8]>::to_vec))
+                .filter_map(Value::as_bytes)
                 .collect();
             let verb = arguments
                 .first()
@@ -74,17 +75,19 @@ impl Session {
                 "PING" => self.reply(&Value::Simple("PONG".into()))?,
                 "XADD" if arguments.len() >= 5 && arguments.len() % 2 == 1 => {
                     let key = text(1);
-                    self.next_id += 1;
+                    self.next_id = self.next_id.wrapping_add(1);
                     let id = if text(2) == "*" {
                         format!("{}-0", self.next_id)
                     } else {
                         text(2)
                     };
-                    let fields: Fields = arguments[3..]
-                        .chunks(2)
-                        .map(|pair| (pair[0].clone(), pair[1].clone()))
+                    let (pairs, _) = arguments.get(3..).unwrap_or_default().as_chunks::<2>();
+                    let fields: Fields = pairs
+                        .iter()
+                        .map(|[name, value]| (name.to_vec(), value.to_vec()))
                         .collect();
-                    let body = fields[0].1.clone();
+                    // Kept in the stream and handed up both: two owners.
+                    let body = fields.first().map_or_default(|(_, body)| body.clone());
                     self.streams
                         .entry(key.clone())
                         .or_default()
@@ -145,33 +148,27 @@ impl Session {
     }
 
     /// `XREAD [COUNT n] STREAMS key... id...`, answered without blocking.
-    fn xread(&self, arguments: &[Vec<u8>]) -> Value {
-        let words: Vec<String> = arguments
+    fn xread(&self, arguments: &[&[u8]]) -> Value {
+        let words: Vec<Cow<'_, str>> = arguments
             .iter()
-            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .map(|a| String::from_utf8_lossy(a))
             .collect();
-        let mut count = usize::MAX;
-        let mut at = 1;
-        if words
-            .get(at)
-            .is_some_and(|w| w.eq_ignore_ascii_case("COUNT"))
-        {
-            count = words
-                .get(at + 1)
-                .and_then(|c| c.parse().ok())
-                .unwrap_or(usize::MAX);
-            at += 2;
-        }
-        if !words
-            .get(at)
-            .is_some_and(|w| w.eq_ignore_ascii_case("STREAMS"))
-        {
+        let after_verb = words.get(1..).unwrap_or_default();
+        let (count, rest) = match after_verb {
+            [word, count, rest @ ..] if word.eq_ignore_ascii_case("COUNT") => {
+                (count.parse().unwrap_or(usize::MAX), rest)
+            }
+            _ => (usize::MAX, after_verb),
+        };
+        let [streams, names @ ..] = rest else {
+            return Value::Error("ERR syntax error".into());
+        };
+        if !streams.eq_ignore_ascii_case("STREAMS") {
             return Value::Error("ERR syntax error".into());
         }
-        let names = &words[at + 1..];
-        let half = names.len() / 2;
-        let mut result = Vec::new();
-        for (key, id) in names[..half].iter().zip(&names[half..]) {
+        let (keys, ids) = names.split_at(names.len() / 2);
+        let mut result = Vec::with_capacity(keys.len());
+        for (key, id) in keys.iter().zip(ids) {
             let start = format!("({id}");
             let entries = self.range(key, &start, "+", count);
             if entries.as_array().is_some_and(|e| !e.is_empty()) {
@@ -197,10 +194,14 @@ fn id_of(id: &str) -> (u64, u64) {
 }
 
 fn entry(id: &str, fields: &Fields) -> Value {
-    let mut pairs = Vec::with_capacity(fields.len() * 2);
-    for (name, value) in fields {
-        pairs.push(Value::Bulk(Some(name.clone())));
-        pairs.push(Value::Bulk(Some(value.clone())));
-    }
+    let pairs = fields
+        .iter()
+        .flat_map(|(name, value)| {
+            [
+                Value::Bulk(Some(name.clone())),
+                Value::Bulk(Some(value.clone())),
+            ]
+        })
+        .collect();
     Value::Array(Some(vec![Value::bulk(id), Value::Array(Some(pairs))]))
 }

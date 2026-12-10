@@ -1,7 +1,9 @@
 //! The client's side of one connection: XADD, XRANGE and XREAD, which is
 //! everything a Location needs to append and to read on from a cursor.
 
+use std::borrow::Cow;
 use std::io::BufReader;
+use std::iter;
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -9,7 +11,7 @@ use transport::error::{Result, TransportError, protocol_error};
 use transport::pool::{Pooled, alive};
 use transport::socket;
 
-use crate::resp::{Value, read, write};
+use crate::resp::{Value, command, read};
 
 /// One entry as the server returns it: its id and its field-value pairs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +59,7 @@ impl Client {
     /// # Errors
     /// Where the connection broke, or the server answered `-ERR`.
     pub fn call(&mut self, arguments: &[&[u8]]) -> Result<Value> {
-        write(&mut self.writer, &Value::command(arguments), "a command")?;
+        command(&mut self.writer, arguments)?;
         match read(&mut self.reader)? {
             Some(Value::Error(text)) => Err(TransportError::permanent(format!(
                 "the server answered {text}"
@@ -88,9 +90,9 @@ impl Client {
     /// Where the server refused or answered a shape that is not entries.
     pub fn read_after(&mut self, stream: &str, after: &str, count: usize) -> Result<Vec<Entry>> {
         let start = if after == "0-0" {
-            "-".to_string()
+            Cow::Borrowed("-")
         } else {
-            format!("({after}")
+            Cow::Owned(format!("({after}"))
         };
         let count = count.to_string();
         let reply = self.call(&[
@@ -101,7 +103,7 @@ impl Client {
             b"COUNT",
             count.as_bytes(),
         ])?;
-        entries(&reply)
+        entries(reply)
     }
 }
 
@@ -112,25 +114,33 @@ impl Pooled for Client {
     }
 }
 
-/// An XRANGE reply as entries.
-fn entries(reply: &Value) -> Result<Vec<Entry>> {
+/// An XRANGE reply as entries, each value moved out of the reply rather
+/// than copied.
+fn entries(reply: Value) -> Result<Vec<Entry>> {
     let shape = || protocol_error("a reply that is not a list of entries");
-    reply
-        .as_array()
-        .ok_or_else(shape)?
-        .iter()
+    let Value::Array(Some(entries)) = reply else {
+        return Err(shape());
+    };
+    entries
+        .into_iter()
         .map(|entry| {
-            let parts = entry.as_array().ok_or_else(shape)?;
-            let id = parts.first().and_then(Value::as_text).ok_or_else(shape)?;
-            let pairs = parts.get(1).and_then(Value::as_array).ok_or_else(shape)?;
-            let fields = pairs
-                .chunks(2)
-                .map(|pair| {
-                    let name = pair.first().and_then(Value::as_text).ok_or_else(shape)?;
-                    let value = pair.get(1).and_then(Value::as_bytes).ok_or_else(shape)?;
-                    Ok((name, value.to_vec()))
+            let Value::Array(Some(parts)) = entry else {
+                return Err(shape());
+            };
+            let mut parts = parts.into_iter();
+            let id = parts.next().as_ref().and_then(Value::as_text);
+            let (Some(id), Some(Value::Array(Some(pairs)))) = (id, parts.next()) else {
+                return Err(shape());
+            };
+            let mut pairs = pairs.into_iter();
+            let fields = iter::from_fn(|| {
+                let name = pairs.next()?;
+                Some(match (name.as_text(), pairs.next()) {
+                    (Some(name), Some(Value::Bulk(Some(value)))) => Ok((name, value)),
+                    _ => Err(shape()),
                 })
-                .collect::<Result<Vec<_>>>()?;
+            })
+            .collect::<Result<Vec<_>>>()?;
             Ok(Entry { id, fields })
         })
         .collect()
